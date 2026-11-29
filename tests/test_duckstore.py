@@ -23,7 +23,7 @@ import pytest
 
 pytest.importorskip("duckdb", reason="duckdb is an optional dependency of the store")
 
-from aw_cloud_sync import projection
+from aw_cloud_sync import duckstore
 from aw_cloud_sync import duckstore as ds
 from aw_cloud_sync.duckstore import (
     BUCKET_COLUMNS, EVENT_COLUMNS, BadEvent, DuckStore, DuckStoreError,
@@ -103,10 +103,10 @@ class EventUpsertTests(StoreCase):
         self.assertEqual(row["payload"], source["payload"])
         self.assertEqual(row["digest"], source["digest"])
         self.assertEqual((row["start_ns"], row["end_ns"]),
-                         projection.event_bounds(source["payload"]))
+                         duckstore.event_bounds(source["payload"]))
         self.assertEqual(row["data"], canonical(json.loads(source["payload"])["data"]))
         self.assertEqual(row["data_digest"],
-                         projection.data_digest(json.loads(source["payload"])["data"]))
+                         duckstore.data_digest(json.loads(source["payload"])["data"]))
         self.assertEqual(tuple(row.keys()), EVENT_COLUMNS)
 
     def test_out_of_order_revisions_converge_on_the_highest(self):
@@ -208,10 +208,10 @@ class EventUpsertTests(StoreCase):
                              "duration": 12.5,
                              "data": {"app": "editor", "tags": ["a", "b"]}})
         self.assertEqual(timestamp_ns(json.loads(payload)["timestamp"]),
-                         projection.timestamp_ns(json.loads(payload)["timestamp"]))
-        self.assertEqual(event_bounds(payload), projection.event_bounds(payload))
+                         duckstore.timestamp_ns(json.loads(payload)["timestamp"]))
+        self.assertEqual(event_bounds(payload), duckstore.event_bounds(payload))
         data = json.loads(payload)["data"]
-        self.assertEqual(data_digest(data), projection.data_digest(data))
+        self.assertEqual(data_digest(data), duckstore.data_digest(data))
         self.assertEqual(json.dumps(data, sort_keys=True, separators=(",", ":")),
                          canonical(data))
 

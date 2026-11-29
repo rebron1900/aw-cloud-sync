@@ -1,10 +1,8 @@
 """Installed command line entry point: ``aw-cloud-sync <command>``.
 
-``service.main`` owns the runtime commands (serve, sync, reconcile, status,
-digest-token). This module adds the two operational commands that replace
-ad-hoc copying of SQLite files, and it exists so ``pyproject.toml``'s console
-script points at a real module: it used to name ``aw_cloud_sync.cli``, which was
-absent, so ``pip install`` produced an executable that failed on every call.
+``service.main`` owns the runtime commands (serve-r5, status, digest-token).
+This module adds the operational commands that replace ad-hoc copying of
+SQLite files, so ``pip install`` always ships a working entry point.
 
 Every command works on the same configuration file and ``AWCS_*`` overrides as
 the service, so an operator never has to restate paths.
@@ -25,7 +23,7 @@ OPERATIONS = ("backup", "checkpoint")
 DESCRIPTION = (
     "ActivityWatch cloud projection: durable ingress, rebuildable AW projection "
     "and the operations that go with them.\n\n"
-    "runtime: serve, serve-api, sync, reconcile, status, digest-token\n"
+    "runtime: serve-r5, status, digest-token\n"
     "operations: backup, checkpoint"
 )
 

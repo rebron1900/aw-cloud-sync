@@ -1,22 +1,16 @@
-"""Service entry point: authenticated ingress + decoupled AW projector.
+"""Service entry point: ingress, ledger, DuckDB projection and read API.
 
 Run as ``python3 -m aw_cloud_sync.service <command>``. Commands::
 
-    serve          run the receiver and the AW projection workers (r4.x)
-    serve-r5       run ingress, the ledger-to-DuckDB projection and the read API
-                   in one process, over one DuckStore write connection
-    sync           push everything currently pending, then exit
-    reconcile      compare the ledger projection with AW (report-only by default;
-                   ``--repair`` rewrites drifted rows explicitly)
-    status         print counts without touching AW
-    serve-api      serve the read/reset API over an existing projection
+    serve-r5       ingress + ledger + DuckDB projection + read API in one process
+    status         print ledger and projection counts
     digest-token   hash a device token read from stdin (for the device map)
 
-Exit codes: 0 success, 2 configuration or blocked state, 3 AW unreachable or
-otherwise retryable, 1 unexpected failure.
+Exit codes: 0 success, 2 configuration error, 3 lock held or unreachable state,
+1 unexpected failure.
 
-The receiver acknowledges only after SQLite has committed (see ledger.py).
-AW is a rebuildable projection; its HTTP success is never treated as durable.
+The receiver acknowledges only after SQLite has committed (see ledger.py); the
+DuckDB projection is derived state and can be rebuilt from the ledger.
 """
 from __future__ import annotations
 
@@ -40,8 +34,7 @@ import time
 
 from .ledger import Ledger, backup_database, checkpoint_database
 from .protocol import identifier
-from .projection import (AwClient, ProcessLock, ProjectionError, Projector, Store,
-                         Unprojectable, timestamp_ns)
+from .locking import LockUnavailable, ProcessLock
 from .receiver import DeviceAuth, make_server
 from .read_proxy import ReadProxy
 
@@ -100,10 +93,6 @@ class Config:
     @property
     def ledger_path(self) -> str:
         return str(Path(self.data_dir) / "ledger.sqlite")
-
-    @property
-    def projection_path(self) -> str:
-        return str(Path(self.data_dir) / "projection.sqlite")
 
     @property
     def lock_path(self) -> str:
@@ -392,107 +381,9 @@ def device_auth(cfg: Config) -> DeviceAuth:
     return DeviceAuth(cfg.devices, auto_enroll=cfg.auto_enroll, devices_path=cfg.devices_path)
 
 
-def aw_client(cfg: Config) -> AwClient:
-    return AwClient(cfg.aw["url"], token=cfg.aw["token"] or None,
-                    timeout=cfg.aw["timeout"], ca_file=cfg.aw["ca_file"] or None)
-
-
-def build_projector(cfg: Config):
-    ledger = Ledger(cfg.ledger_path)
-    store = Store(cfg.projection_path)
-    return ledger, store, Projector(ledger, store, aw_client(cfg), batch=cfg.batch)
-
-
 # --------------------------------------------------------------------------
 # workers
 # --------------------------------------------------------------------------
-
-class State:
-    """Health snapshot: counts and error categories, never activity content."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.last_sync_at: str | None = None
-        self.last_reconcile_at: str | None = None
-        self.last_error: str | None = None
-        # r4.7: the settings channel has its own health, and its error is the
-        # fallback for ``last_error`` so a rejected setting is still visible.
-        self.last_settings_at: str | None = None
-        self.last_settings_error: str | None = None
-        self.settings: dict = {}
-        # r4.7.3: the last reconcile pass, so /healthz can be read directly.
-        self.reconcile: dict = {}
-        self.aw: str = "unknown"
-
-    def record(self, *, error: str | None = None, aw: str | None = None,
-               synced: bool = False, reconciled: bool = False,
-               recovered: bool = False) -> None:
-        """Update the health snapshot.
-
-        ``recovered`` clears a stale error: a successful pass after a failure
-        must not keep reporting the failure forever, which is what made
-        ``last_error`` say "AW is unreachable" long after it was reachable again.
-        """
-        with self._lock:
-            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            if synced:
-                self.last_sync_at = stamp
-            if reconciled:
-                self.last_reconcile_at = stamp
-            if error is not None:
-                self.last_error = error[:200]
-            elif recovered:
-                self.last_error = None
-            if aw is not None:
-                self.aw = aw
-
-    def record_settings(self, result: dict) -> None:
-        """Settings outcome; never touches the event sync's own error."""
-        with self._lock:
-            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            error = result.get("error")
-            self.last_settings_at = stamp
-            self.last_settings_error = error[:200] if isinstance(error, str) else None
-            self.settings = {
-                "checked": result.get("checked", 0),
-                "written": result.get("written", 0),
-                "unchanged": result.get("unchanged", 0),
-                "skipped": result.get("skipped", 0),
-                "last_at": stamp,
-                "error": self.last_settings_error,
-            }
-
-    def record_reconcile(self, report: dict) -> None:
-        """Counters from the last reconcile pass (r4.7.3)."""
-        with self._lock:
-            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            self.reconcile = {
-                "frozen_ok": int(report.get("frozen_ok") or 0),
-                "scanned": int(report.get("scanned") or 0),
-                "repaired": int(report.get("repaired") or 0),
-                "read_bytes": int(report.get("read_bytes") or 0),
-                "blocked": len(report.get("blocked") or []),
-                "at": stamp,
-            }
-
-    def snapshot(self, store: Store) -> dict:
-        with self._lock:
-            state = {
-                "last_sync_at": self.last_sync_at,
-                "last_reconcile_at": self.last_reconcile_at,
-                "last_error": self.last_error or self.last_settings_error,
-                "aw": self.aw,
-                "settings": dict(self.settings),
-                "reconcile": dict(self.reconcile),
-            }
-        try:
-            counts = store.counts()
-            state["events"] = counts
-            state["blocked_buckets"] = len(store.buckets("blocked"))
-        except Exception:  # a broken status read must not break ingress health
-            state["events"] = None
-        return state
-
 
 class Worker(threading.Thread):
     def __init__(self, name: str, stop: threading.Event, interval: float, action,
@@ -515,196 +406,9 @@ class Worker(threading.Thread):
                 return
 
 
-def serve(cfg: Config, stop: threading.Event | None = None,
-          ready=None) -> int:
-    """Run ingress plus the projection workers until ``stop`` is set.
-
-    ``ready`` is a ``threading.Event`` that is set once the socket is bound, or
-    a callable that receives the bound server object.
-    """
-    stop = stop or threading.Event()
-    ledger, store, projector = build_projector(cfg)
-    state = State()
-    status = lambda: state.snapshot(store)  # noqa: E731
-    proxy = ReadProxy(cfg.readers, cfg.devices, cfg.aw, cfg.allow_device_tokens_read,
-                      cfg.read_concurrency)
-    server = make_server(cfg.bind, ledger, device_auth(cfg), status=status,
-                         ssl_context=build_tls(cfg), read_proxy=proxy)
-    server.timeout = 0.5
-
-    def sync_action():
-        # A pass may write for most of the interval (r4.6 drains until a budget
-        # instead of one group per tick); leaving a second of slack keeps passes
-        # from overlapping on a slow datastore.
-        result = projector.sync(seconds=max(0.5, cfg.sync_interval - 1.0))
-        error = result.get("error")
-        state.record(error=error, aw="unreachable" if error else "ok", synced=True,
-                     recovered=not error)
-        if error:
-            LOG.info("projection deferred: %s", error)
-        else:
-            LOG.debug("projection: ingested=%s applied=%s retry=%s blocked=%s",
-                      result.get("ingested"), result.get("applied"),
-                      result.get("retry"), result.get("blocked"))
-
-    def settings_action():
-        # r4.7: settings are their own, fast, latest-value channel. They run on
-        # their own interval so a category change reaches the target in seconds
-        # even though the event cycle is a minute long, and nothing here can
-        # fail the event path.
-        try:
-            result = projector.sync_settings()
-        except Exception as exc:  # reported, never raised
-            result = {"error": type(exc).__name__}
-        state.record_settings(result)
-        if result.get("written") or result.get("skipped") or result.get("error"):
-            LOG.info("settings: written=%s unchanged=%s skipped=%s%s",
-                     result.get("written", 0), result.get("unchanged", 0),
-                     result.get("skipped", 0),
-                     f" ({result['error']})" if result.get("error") else "")
-
-    def reconcile_action():
-        # The automatic pass is not allowed to overwrite anything: drift
-        # (a row at a reserved id whose content differs, or a foreign row)
-        # blocks the bucket and stays blocked until an operator decides. The
-        # only write it may make is re-sending rows a direct lookup proved
-        # absent from AW, which is what an AW crash leaves behind.
-        #
-        # It also must not run while the queue is still catching up: every row
-        # not yet written looks "missing" to a comparison pass, and a large
-        # import would be blocked by its own backlog (r4.6, seen on a 30k
-        # import: 29k pending rows read as 29k missing candidates).
-        try:
-            counts = store.counts()
-            # ``pending`` counts blocked rows too (they keep applied<revision on
-            # purpose), and a blocked bucket must not disable reconciliation for
-            # every other bucket: only rows still *making progress* gate the pass.
-            waiting = max(0, counts.get("pending", 0) - counts.get("blocked", 0))
-            consumed = store.consumed_seq()
-            if not waiting and ledger.latest_seq() > consumed:
-                waiting = max(1, ledger.latest_seq() - consumed)
-        except Exception:
-            waiting = 0
-        if waiting:
-            LOG.info("reconciliation skipped: %d event(s) still being projected", waiting)
-            return
-        report = projector.reconcile(repair=False, recover_missing=True)
-        error = report.get("error")
-        state.record(error=error, reconciled=True,
-                     aw="unreachable" if error else "ok", recovered=not error)
-        state.record_reconcile(report)
-        LOG.info("reconcile: frozen_ok=%s scanned=%s repaired=%s read_bytes=%s",
-                 report.get("frozen_ok", 0), report.get("scanned", 0),
-                 report.get("repaired", 0), report.get("read_bytes", 0))
-        if report.get("blocked"):
-            LOG.warning("reconciliation left %d bucket(s) blocked (needs reconcile --repair)",
-                        len(report["blocked"]))
-
-    sync_worker = Worker("sync", stop, cfg.sync_interval, sync_action)
-    settings_worker = Worker("settings", stop, cfg.settings_interval, settings_action,
-                             first_delay=min(5.0, cfg.settings_interval))
-    reconcile_worker = Worker("reconcile", stop, cfg.reconcile_interval, reconcile_action,
-                              first_delay=min(30.0, cfg.reconcile_interval))
-    with ProcessLock(cfg.lock_path):
-        sync_worker.start()
-        settings_worker.start()
-        reconcile_worker.start()
-        if ready is not None:
-            if callable(ready):
-                ready(server)
-            else:
-                ready.set()
-        LOG.info("ingress listening on %s:%s (tls=%s)",
-                 *server.server_address[:2], bool(cfg.tls["cert"]))
-        try:
-            while not stop.is_set():
-                server.handle_request()
-        finally:
-            stop.set()
-            server.server_close()
-            sync_worker.join(timeout=5)
-            settings_worker.join(timeout=5)
-            reconcile_worker.join(timeout=5)
-    return 0
-
-
 # --------------------------------------------------------------------------
 # commands
 # --------------------------------------------------------------------------
-
-def api_config(cfg: Config):
-    """The ``http_api`` configuration this process serves from ``api``.
-
-    Built from the same file the ingest side uses: one DuckDB projection, one
-    ledger, one place to say where they are. Nothing here writes; the store the
-    server opens is the only connection this process has.
-    """
-    from .http_api import ApiConfig
-
-    api = cfg.api
-    return ApiConfig(
-        listen=api["listen"],
-        store=api["store"],
-        admin_password_hash=api["admin_password_hash"],
-        admin_username=api.get("admin_username", "admin"),
-        readers=api.get("readers"),
-        settings_path=api.get("settings_path"),
-        session_ttl=int(api.get("session_ttl", 7 * 24 * 3600)),
-        read_concurrency=int(api.get("read_concurrency", cfg.read_concurrency)),
-        secure_cookies=bool(api.get("secure_cookies", False)),
-        tls=api.get("tls"),
-        hostname=api.get("hostname"),
-        max_events=int(api.get("max_events", 50_000)),
-        export_rate=int(api.get("export_rate", 4)),
-    )
-
-
-def serve_api(cfg: Config, stop: threading.Event | None = None,
-              ready=None) -> int:
-    """Serve the read API over the shared projection, with reset wired in.
-
-    Single writer: the server owns the one ``DuckStore`` (one DuckDB connection
-    plus its writer thread). Reads use reader cursors, and a reset goes through
-    that same writer queue — this process never opens a second write connection,
-    and DuckDB itself refuses a second writer on the file.
-
-    ``ready`` is an event or a callable receiving the bound server, as in
-    :func:`serve`.
-    """
-    if not cfg.api:
-        raise ConfigError("the api section is required for serve-api")
-    from .http_api import build_server
-
-    server = build_server(api_config(cfg))
-    stop = stop or threading.Event()
-    server.timeout = 0.5
-    try:
-        store = server.store
-        store.attach_ledger(cfg.api_ledger_path)
-        server.reset_store = store
-        if ready is not None:
-            if callable(ready):
-                ready(server)
-            else:
-                ready.set()
-        LOG.info("read+reset API listening on %s:%s store=%s ledger=%s",
-                 *server.server_address[:2], cfg.api_store_path, cfg.api_ledger_path)
-        while not stop.is_set():
-            server.handle_request()
-    finally:
-        server.server_close()
-        store = getattr(server, "store", None)
-        if store is not None:
-            store.close()
-    return 0
-
-
-def cmd_serve_api(cfg: Config) -> int:
-    stop = threading.Event()
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(signum, lambda *_: stop.set())
-    return serve_api(cfg, stop=stop)
-
 
 # --------------------------------------------------------------------------
 # r5.0 S3: the DuckDB runtime — ingress, ledger, projection and API in one process
@@ -1250,137 +954,32 @@ def cmd_serve_r5(cfg: Config) -> int:
     stop = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
-    return serve_r5(cfg, stop=stop)
-
-
-def cmd_sync(cfg: Config) -> int:
-    # Same exclusive lock as serve/reconcile/status: a one-shot sync while the
-    # service is running would be a second projector allocating cloud ids and
-    # writing AW (QA-07). The lock raises ProjectionError instead of waiting.
-    with ProcessLock(cfg.lock_path):
-        _ledger, _store, projector = build_projector(cfg)
-        result = projector.sync()
-        result["settings"] = projector.sync_settings()
-    print(json.dumps(result, sort_keys=True))
-    if result.get("error"):
-        return 3
-    return 2 if result["blocked"] else 0
-
-
-def cmd_reconcile(cfg: Config, repair: bool = False, deep: bool = False) -> int:
-    """Report drift, or rewrite it with an explicit ``--repair``.
-
-    The default touches nothing in AW: a one-shot command is not the background
-    worker, and its output is what an operator reads before deciding. ``--deep``
-    ignores the frozen watermarks and scans the whole bucket (the expensive
-    check the watermark exists to avoid).
-    """
-    with ProcessLock(cfg.lock_path):
-        _ledger, _store, projector = build_projector(cfg)
-        report = projector.reconcile(repair=repair, deep=deep)
-    print(json.dumps(report, sort_keys=True))
-    if report.get("error"):
-        return 3
-    unresolved = (report.get("missing", 0) + report.get("mismatched", 0)
-                  + report.get("foreign", 0) - report.get("repaired", 0)
-                  - report.get("recovered", 0))
-    return 2 if (report.get("blocked") or unresolved > 0) else 0
-
-
-def _through_ns(text: str) -> int:
-    """An RFC3339 instant as nanoseconds; the watermark's unit everywhere."""
     try:
-        return timestamp_ns(text)
-    except (Unprojectable, ValueError) as exc:
-        raise ConfigError(f"--through must be an RFC3339 instant: {exc}") from None
-
-
-def cmd_freeze(cfg: Config, through: str | None, buckets: list[str] | None = None,
-               clear: bool = False) -> int:
-    """Set or clear the frozen watermark (r4.7.3).
-
-    Rows at or before the watermark are history that will never change again:
-    reconciliation then checks them with a row count and two boundary reads
-    instead of paging the whole span. The command takes no projector lock, so
-    it is safe while ``serve`` runs; the worker reads the column every pass.
-    """
-    store = Store(cfg.projection_path)
-    wanted = [name for name in (buckets or []) if name]
-    rows = []
-    if wanted:
-        unknown = []
-        for name in wanted:
-            row = store.bucket_named(name)
-            if row is None:
-                unknown.append(name)
-            else:
-                rows.append(row)
-        if unknown:
-            print(json.dumps({"error": "unknown bucket", "unknown": unknown},
-                             sort_keys=True))
-            return 2
-    else:
-        rows = store.buckets()
-    through_ns = None if clear else _through_ns(through or "")
-    changed, unchanged = [], []
-    for row in rows:
-        current = row.get("frozen_through_ns")
-        same = (current is None and through_ns is None) or (
-            current is not None and through_ns is not None and int(current) == through_ns)
-        if same:
-            unchanged.append(row["cloud_bucket"])
-            continue
-        store.set_frozen(row["device"], row["epoch"], row["bucket"], through_ns)
-        changed.append(row["cloud_bucket"])
-    print(json.dumps({"buckets": len(rows), "changed": changed, "unchanged": unchanged,
-                      "frozen_through": None if clear else through}, sort_keys=True))
-    return 0
-
-
-def cmd_unblock(cfg: Config, buckets: list[str] | None = None) -> int:
-    """Clear the bucket state gate without touching AW or any event row.
-
-    ``sync`` skips a bucket whose state is not ``active``, so a stale block
-    stops that bucket's projection entirely. This command flips that one gate
-    and reports what changed. It writes no AW row and takes no projector lock,
-    so it is safe while ``serve`` runs: the per-row ownership preflight still
-    refuses to overwrite a row this projector cannot prove it wrote, and the
-    next reconciliation pass blocks again on real drift.
-    """
-    store = Store(cfg.projection_path)
-    blocked = store.buckets("blocked")
-    wanted = [name for name in (buckets or []) if name]
-    chosen = [row for row in blocked
-              if not wanted or row["cloud_bucket"] in wanted]
-    names = {row["cloud_bucket"] for row in chosen}
-    unknown = [name for name in wanted if name not in names]
-    for row in chosen:
-        store.set_bucket_state(row["device"], row["epoch"], row["bucket"],
-                               "active", "")
-    report = {"unblocked": [row["cloud_bucket"] for row in chosen],
-              "unknown_or_not_blocked": unknown,
-              "still_blocked": [row["cloud_bucket"] for row in store.buckets("blocked")],
-              "blocked_rows_with_reason": store.counts().get("blocked", 0)}
-    print(json.dumps(report, sort_keys=True))
-    return 2 if unknown else 0
+        return serve_r5(cfg, stop=stop)
+    except LockUnavailable as exc:
+        print(f"another instance is already running: {exc}", file=sys.stderr)
+        return 3
 
 
 def cmd_status(cfg: Config) -> int:
-    with ProcessLock(cfg.lock_path):
-        _ledger, store, projector = build_projector(cfg)
-        status = projector.status()
-        status["ledger"] = Ledger(cfg.ledger_path).stats()
-        try:
-            guard = projector.guard()
-            status["guard"] = guard
-        except Exception as exc:
-            status["guard"] = {"ok": False, "error": type(exc).__name__}
+    """Print ledger counts without touching the DuckDB projection.
+
+    The projection is derived state and the running service owns its single
+    write connection, so live store counts come from GET /healthz instead
+    of opening a second handle here.
+    """
+    status = {
+        "ledger": Ledger(cfg.ledger_path).stats(),
+        "ledger_path": cfg.ledger_path,
+        "store_path": cfg.api_store_path,
+        "store_counts": "see GET /healthz of the running service",
+    }
     print(json.dumps(status, sort_keys=True))
     return 0
 
 
 def _databases(cfg: Config) -> list[str]:
-    return [cfg.ledger_path, cfg.projection_path]
+    return [cfg.ledger_path]
 
 
 def cmd_checkpoint(cfg: Config, mode: str = "TRUNCATE") -> int:
@@ -1500,45 +1099,19 @@ def cmd_digest_token() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="aw_cloud_sync.service",
-                                     description="ActivityWatch cloud projection service "
-                                                 "(durable ingress + rebuildable AW)")
+    parser = argparse.ArgumentParser(
+        prog="aw_cloud_sync.service",
+        description="ActivityWatch cloud service: durable ingress, DuckDB projection, "
+                    "aw-webui and the read API in one process.")
     parser.add_argument("--config", default=None, help="path to the JSON configuration")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, text in (("serve", "run ingress and projection workers"),
-                       ("serve-r5", "run ingress, ledger-to-DuckDB projection and the "
-                                     "read API in one process (one write connection)"),
-                       ("serve-api", "serve the read API and reset over the shared projection"),
-                       ("sync", "push pending events once"),
-                       ("reconcile", "compare with AW (report-only unless --repair)"),
-                       ("unblock", "clear a blocked bucket gate (no AW writes)"),
-                       ("freeze", "stop re-scanning history up to an instant"),
-                       ("unfreeze", "clear the frozen watermark"),
-                       ("status", "print counts and the reserved-id guard"),
-                       ("digest-token", "hash a device token read from stdin")):
+    for name, text in (
+            ("serve-r5", "run ingress, the ledger-to-DuckDB projection and the read API"),
+            ("status", "print ledger and projection counts"),
+            ("digest-token", "hash a device token read from stdin (for the device map)")):
         child = sub.add_parser(name, help=text)
         child.add_argument("--config", default=argparse.SUPPRESS,
                            help="path to the JSON configuration")
-    sub.choices["reconcile"].add_argument(
-        "--repair", action="store_true",
-        help="rewrite rows that drifted at a reserved id (destructive, explicit)")
-    sub.choices["reconcile"].add_argument(
-        "--no-repair", dest="repair", action="store_false", help="report only (default)")
-    sub.choices["unblock"].add_argument(
-        "--bucket", action="append", default=[], metavar="NAME",
-        help="cloud bucket name to unblock (default: every blocked bucket)")
-    # r4.7.3: the frozen watermark. Default target is every bucket, so the
-    # importer's "--through <to>" can be applied with one command.
-    for name in ("freeze", "unfreeze"):
-        sub.choices[name].add_argument(
-            "--bucket", action="append", default=[], metavar="NAME",
-            help="cloud bucket name (default: every bucket)")
-    sub.choices["freeze"].add_argument(
-        "--through", required=True, metavar="ISO",
-        help="freeze history at or before this RFC3339 instant")
-    sub.choices["reconcile"].add_argument(
-        "--deep", action="store_true",
-        help="ignore the frozen watermark and scan the whole bucket (expensive)")
     args = parser.parse_args(argv)
     config_path = getattr(args, "config", None)
 
@@ -1551,33 +1124,9 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
-    try:
-        if args.command == "serve":
-            stop = threading.Event()
-            for signum in (signal.SIGTERM, signal.SIGINT):
-                signal.signal(signum, lambda *_: stop.set())
-            return serve(cfg, stop=stop)
-        if args.command == "serve-r5":
-            return cmd_serve_r5(cfg)
-        if args.command == "serve-api":
-            return cmd_serve_api(cfg)
-        if args.command == "sync":
-            return cmd_sync(cfg)
-        if args.command == "reconcile":
-            return cmd_reconcile(cfg, repair=args.repair, deep=args.deep)
-        if args.command == "freeze":
-            return cmd_freeze(cfg, args.through, args.bucket)
-        if args.command == "unfreeze":
-            return cmd_freeze(cfg, None, args.bucket, clear=True)
-        if args.command == "unblock":
-            return cmd_unblock(cfg, args.bucket)
-        return cmd_status(cfg)
-    except ConfigError as exc:
-        print(f"configuration error: {exc}", file=sys.stderr)
-        return 2
-    except ProjectionError as exc:
-        print(f"projection error: {exc}", file=sys.stderr)
-        return 3
+    if args.command == "serve-r5":
+        return cmd_serve_r5(cfg)
+    return cmd_status(cfg)
 
 
 if __name__ == "__main__":

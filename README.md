@@ -134,7 +134,7 @@ data_dir/
 | `python -m aw_cloud_sync.cli serve-r5 --config config.json` | 一个进程跑入口 + 账本 + 投影 + API |
 | `python -m aw_cloud_sync.cli backup --config …` | 一致性备份 |
 | `python -m aw_cloud_sync.cli checkpoint --config …` | 把 WAL 并回主文件 |
-| `python -m aw_cloud_sync.cli status --config …` | 打印计数与保留 id 检查 |
+| `python -m aw_cloud_sync.cli status --config …` | 打印账本计数（投影计数看 `/healthz`） |
 
 健康检查：`GET /healthz` 返回 `receiver` 状态、账本/投影行数、待写入数量、最近错误；
 `projection.applied_events` 是写入行数（重放会多计），一致性以账本与 `/api/1/meta` 的逐桶合计为准。
@@ -147,7 +147,7 @@ src/aw_cloud_sync/
 ├── ledger.py        # 账本 schema、变更流、reset 墓碑
 ├── service.py       # 配置、进程编排（serve-r5）、备份命令
 ├── duckstore.py     # DuckDB 投影与重建
-├── projection.py    # 旧版 SQLite 投影（回滚路径）
+├── locking.py       # 数据目录单实例锁
 ├── http_api.py      # 只读 AW 形状 API、登录、静态界面、AWQL
 ├── awql.py          # AWQL → DuckDB 只读适配
 ├── auth.py          # 管理员密码 / 会话 / CSRF
