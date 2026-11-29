@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aw-cloud-sync"
+version = "0.1.0"
+description = "Self-hosted ActivityWatch cloud: durable one-way ingress, DuckDB projection, original aw-webui"
+readme = "README.md"
+license = { text = "AGPL-3.0-or-later" }
+requires-python = ">=3.12"
+# AWQL (POST /api/0/query/) is aw-core's query2 engine plus a read-only storage
+# adapter in ``awql.py``; nothing else needs it, and the server answers 501
+# without it instead of failing to start.
+dependencies = ["aw-core>=0.5.18,<0.6"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+aw-cloud-sync = "aw_cloud_sync.cli:main"
+aw-cloud-sync-hash-password = "aw_cloud_sync.http_api:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

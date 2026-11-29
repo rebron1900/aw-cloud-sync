@@ -1,0 +1,11 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+tests
+docs
+*.sqlite
+*.duckdb
+data
+deploy/production.env

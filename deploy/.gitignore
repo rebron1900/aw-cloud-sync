@@ -1,0 +1,6 @@
+# Never commit deployment secrets.
+secrets/
+*.env
+!production.env.example
+*.pem
+!receiver.example.json

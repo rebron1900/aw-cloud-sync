@@ -1,0 +1,38 @@
+{
+  "_comment": "Dev-only category mapping for webui-v1/devmock.py. The production mapping is what /api/1/meta reports; this file is read by the local mock only and is never requested by the UI.",
+  "kinds": {
+    "work": "productive",
+    "browsing": "neutral",
+    "chat": "neutral",
+    "media": "distracting",
+    "other": "neutral",
+    "uncategorized": "neutral"
+  },
+  "apps": {
+    "chrome.exe": "browsing",
+    "msedge.exe": "browsing",
+    "firefox.exe": "browsing",
+    "code.exe": "work",
+    "tabby.exe": "work",
+    "openmausbot.exe": "work",
+    "et.exe": "work",
+    "wps.exe": "work",
+    "winword.exe": "work",
+    "excel.exe": "work",
+    "powerpnt.exe": "work",
+    "obsidian.exe": "work",
+    "notepad++.exe": "work",
+    "hydee.exe": "work",
+    "weixin.exe": "chat",
+    "wxwork.exe": "chat",
+    "telegram.exe": "chat",
+    "discord.exe": "chat",
+    "slack.exe": "chat",
+    "vlc.exe": "media",
+    "spotify.exe": "media",
+    "explorer.exe": "other",
+    "linger.exe": "other",
+    "utools.exe": "other",
+    "systemsettings.exe": "other"
+  }
+}

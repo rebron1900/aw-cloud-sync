@@ -1,0 +1,21 @@
+{
+  "listen": "127.0.0.1:8443",
+  "data_dir": "./data",
+  "allow_plaintext": true,
+  "auto_enroll": true,
+  "devices": {},
+  "sync_interval": 2,
+  "batch": 200,
+  "api": {
+    "listen": "127.0.0.1:5602",
+    "store": "./data/projection.duckdb",
+    "ledger": "./data/ledger.sqlite",
+    "admin_username": "admin",
+    "admin_password_hash": "REPLACE_WITH_OUTPUT_OF__http_api_hash-password",
+    "webui_dist": null,
+    "max_events": 50000,
+    "session_ttl": 2592000,
+    "readers": {}
+  },
+  "readers": {}
+}
