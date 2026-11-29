@@ -58,8 +58,9 @@ pip install -e ".[dev]"
 
 ## 快速开始（Docker）
 
-`compose.yaml` 把“入口 + 账本 + 投影 + 网页”放在一个容器里，另外可选地起一个未修改的
-aw-server-rust。所有部署相关的值都从 env 文件来，仓库里不写死域名、端口或路径：
+`compose.yaml` 只起一个容器：同一个 `serve-r5` 进程负责入口、账本、DuckDB 投影和网页/API。
+不需要额外的 ActivityWatch 服务端——前端就是原版 aw-webui，查询走 AWQL（只读适配 DuckDB）。
+部署相关的值全部来自 env 文件，仓库里不写死域名、端口或路径：
 
 ```bash
 cp deploy/production.env.example deploy/production.env   # 按注释填写

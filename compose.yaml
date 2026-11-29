@@ -1,67 +1,27 @@
-# ActivityWatch cloud projection: unmodified aw-server-rust + durable receiver.
+# aw-cloud-sync: one process for ingress, ledger, DuckDB projection and the web UI/API.
 #
-# Every deployment-specific value (host paths, published port, image tag or
-# registry reference, certificate locations) comes from the environment file.
-# Nothing here pins a domain, a NAS path or a host port: those follow the
-# existing project conventions of the deployment that owns this stack.
+# Everything deployment-specific comes from the env file (see
+# deploy/production.env.example). Nothing here pins a domain or a public port.
 #
-# Required (compose fails fast when unset):
-#   AW_DATA_DIR            host directory for the ActivityWatch datastore
-#   AWCS_DATA_DIR          host directory for ledger.sqlite + projection.sqlite
-#   AWCS_CONFIG_FILE       host path of the receiver configuration JSON
-#   AWCS_TLS_CERT_FILE     host path of the TLS certificate (full chain)
-#   AWCS_TLS_KEY_FILE      host path of the TLS private key
+# Required:
+#   AWCS_DATA_DIR       host directory for ledger.sqlite + projection.duckdb
+#   AWCS_CONFIG_FILE    host path of the receiver configuration JSON
 # Optional:
-#   AW_SERVER_IMAGE        image tag/registry ref of aw-server-rust (pinned build)
-#   AWCS_IMAGE             image tag/digest of this receiver + projector
-#   AWCS_PUBLISH_ADDR      host address to publish ingress on (default 0.0.0.0)
-#   AWCS_PUBLISH_PORT      host port for ingress (choose per existing convention)
-#   AWCS_BATCH             events per projection batch (default 200)
-#   AWCS_SYNC_INTERVAL     seconds between projection passes (default 5)
-#   AWCS_RECONCILE_INTERVAL  seconds between full reconciliations (default 21600)
+#   AWCS_IMAGE              image tag/digest (default: local build)
+#   AWCS_PUBLISH_ADDR/PORT  ingress (devices POST here), default 127.0.0.1:8443
+#   AWCS_UI_PUBLISH_ADDR/PORT  web UI/API, default 127.0.0.1:5602
+#   AWCS_BATCH, AWCS_SYNC_INTERVAL
 name: ${COMPOSE_PROJECT_NAME:-aw-cloud-sync}
 
 services:
-  # Bind mounts are created root-owned by Docker; the datastore runs as uid
-  # 10001 and the receiver as uid 10002, so ownership is fixed once here.
+  # Bind mounts are created root-owned by Docker; the service runs as uid 10002.
   init-perms:
     image: busybox:1.36
-    command:
-      - sh
-      - -c
-      - >-
-        mkdir -p /aw /data &&
-        chown -R 10001:10001 /aw &&
-        chown -R 10002:10002 /data
+    command: ["sh", "-c", "mkdir -p /data && chown -R 10002:10002 /data"]
     volumes:
-      - ${AW_DATA_DIR:?set AW_DATA_DIR}:/aw
       - ${AWCS_DATA_DIR:?set AWCS_DATA_DIR}:/data
     network_mode: none
     restart: "no"
-
-  # ActivityWatch itself, unmodified and never published to a host port.
-  aw:
-    image: ${AW_SERVER_IMAGE:-aw-server-rust:6fd29025}
-    command:
-      - aw-server-rust
-      - --host
-      - 0.0.0.0
-      - --port
-      - "5600"
-      - --dbpath
-      - /data/sqlite.db
-      - --no-legacy-import
-    user: "10001:10001"
-    depends_on:
-      init-perms:
-        condition: service_completed_successfully
-    volumes:
-      - ${AW_DATA_DIR:?set AW_DATA_DIR}:/data
-    networks:
-      - internal
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
 
   receiver:
     build:
@@ -71,30 +31,26 @@ services:
     depends_on:
       init-perms:
         condition: service_completed_successfully
-      aw:
-        condition: service_started
     environment:
       AWCS_CONFIG: /run/secrets/awcs_config
+      # Inside the container both listeners bind all interfaces; the host
+      # publishes them on loopback by default, so TLS can be terminated by a
+      # reverse proxy in front. Set AWCS_TLS_CERT/KEY below to terminate here.
       AWCS_LISTEN: 0.0.0.0:8443
+      AWCS_API_LISTEN: 0.0.0.0:5602
+      AWCS_ALLOW_PLAINTEXT: "true"
       AWCS_DATA_DIR: /var/lib/aw-cloud-sync
-      AWCS_AW_URL: http://aw:5600
-      AWCS_AW_TOKEN: ${AWCS_AW_TOKEN:-}
+      AWCS_API_STORE: /var/lib/aw-cloud-sync/projection.duckdb
+      AWCS_API_LEDGER: /var/lib/aw-cloud-sync/ledger.sqlite
       AWCS_BATCH: ${AWCS_BATCH:-200}
-      AWCS_SYNC_INTERVAL: ${AWCS_SYNC_INTERVAL:-5}
-      AWCS_RECONCILE_INTERVAL: ${AWCS_RECONCILE_INTERVAL:-21600}
-      AWCS_TLS_CERT: /run/secrets/awcs_tls_cert
-      AWCS_TLS_KEY: /run/secrets/awcs_tls_key
+      AWCS_SYNC_INTERVAL: ${AWCS_SYNC_INTERVAL:-2}
     secrets:
       - awcs_config
-      - awcs_tls_cert
-      - awcs_tls_key
     ports:
-      - "${AWCS_PUBLISH_ADDR:-0.0.0.0}:${AWCS_PUBLISH_PORT:-8443}:8443"
+      - "${AWCS_PUBLISH_ADDR:-127.0.0.1}:${AWCS_PUBLISH_PORT:-8443}:8443"
+      - "${AWCS_UI_PUBLISH_ADDR:-127.0.0.1}:${AWCS_UI_PUBLISH_PORT:-5602}:5602"
     volumes:
       - ${AWCS_DATA_DIR:?set AWCS_DATA_DIR}:/var/lib/aw-cloud-sync
-    networks:
-      - internal
-      - edge
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -106,14 +62,3 @@ services:
 secrets:
   awcs_config:
     file: ${AWCS_CONFIG_FILE:?set AWCS_CONFIG_FILE}
-  awcs_tls_cert:
-    file: ${AWCS_TLS_CERT_FILE:?set AWCS_TLS_CERT_FILE}
-  awcs_tls_key:
-    file: ${AWCS_TLS_KEY_FILE:?set AWCS_TLS_KEY_FILE}
-
-networks:
-  # AW is reachable only from the receiver; this network has no gateway.
-  internal:
-    internal: true
-  # Only exists so the ingress port can be published.
-  edge: {}

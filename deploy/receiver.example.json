@@ -1,22 +1,21 @@
 {
   "listen": "0.0.0.0:8443",
   "data_dir": "/var/lib/aw-cloud-sync",
-  "allow_plaintext": false,
+  "allow_plaintext": true,
+  "auto_enroll": false,
   "devices": {
-    "REPLACE_WITH_DEVICE_ID": "REPLACE_WITH_SHA256_HEX_OF_THE_DEVICE_TOKEN"
+    "REPLACE_WITH_DEVICE_ID": "REPLACE_WITH_SHA256_OF_THE_DEVICE_TOKEN"
   },
-  "aw": {
-    "url": "http://aw:5600",
-    "token": null,
-    "ca_file": null,
-    "timeout": 10
-  },
-  "tls": {
-    "cert": "/run/secrets/awcs_tls_cert",
-    "key": "/run/secrets/awcs_tls_key",
-    "client_ca": null
-  },
-  "sync_interval": 5,
-  "reconcile_interval": 21600,
-  "batch": 200
+  "sync_interval": 2,
+  "batch": 200,
+  "api": {
+    "listen": "0.0.0.0:5602",
+    "store": "/var/lib/aw-cloud-sync/projection.duckdb",
+    "ledger": "/var/lib/aw-cloud-sync/ledger.sqlite",
+    "admin_username": "admin",
+    "admin_password_hash": "REPLACE_WITH_OUTPUT_OF_hash-password",
+    "max_events": 50000,
+    "session_ttl": 2592000,
+    "readers": {}
+  }
 }

@@ -1,4 +1,4 @@
-# aw-cloud-sync receiver + projector. Standard library only: no build deps.
+# aw-cloud-sync: ingress + ledger + DuckDB projection + web UI/API in one process.
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -12,6 +12,7 @@ RUN groupadd --gid 10002 awcs \
 
 WORKDIR /app
 COPY src /app/src
+COPY webui-v1 /app/webui-v1
 COPY deploy/healthcheck.py /app/healthcheck.py
 
 # The data directory is a host bind mount in compose; ownership is fixed by
@@ -20,10 +21,10 @@ RUN mkdir -p /var/lib/aw-cloud-sync \
  && chown 10002:10002 /var/lib/aw-cloud-sync
 
 USER 10002:10002
-EXPOSE 8443
+EXPOSE 8443 5602
 
 HEALTHCHECK --interval=30s --timeout=6s --start-period=15s --retries=3 \
     CMD ["python3", "/app/healthcheck.py"]
 
 ENTRYPOINT ["python3", "-m", "aw_cloud_sync.service"]
-CMD ["serve"]
+CMD ["serve-r5"]
