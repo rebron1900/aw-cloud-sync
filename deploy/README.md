@@ -75,7 +75,7 @@ docker compose --env-file deploy/production.env pull   # 拉到新的 AWCS_IMAGE
 docker compose --env-file deploy/production.env up -d
 ```
 
-回滚就是换回上一个镜像 tag；账本格式向后兼容，投影会按需重建。
+回滚就是换回上一个镜像 tag（`AWCS_IMAGE=ghcr.io/rebron1900/aw-cloud-sync:sha-<commit>`，或直接写 digest）；账本格式向后兼容，投影会按需重建。
 
 ## 排错
 

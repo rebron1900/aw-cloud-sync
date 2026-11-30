@@ -25,7 +25,7 @@ services:
 
   receiver:
     # Built and published by .github/workflows/publish-image.yml; compose only pulls it.
-    image: ${AWCS_IMAGE:-ghcr.io/rebron1900/aw-cloud-sync:0.1.0}
+    image: ${AWCS_IMAGE:-ghcr.io/rebron1900/aw-cloud-sync:latest}
     depends_on:
       init-perms:
         condition: service_completed_successfully
