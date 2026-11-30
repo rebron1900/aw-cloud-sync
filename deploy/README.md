@@ -10,9 +10,10 @@
 ## 快速开始
 
 ```bash
-cp deploy/production.env.example deploy/production.env   # 填 AWCS_DATA_DIR / AWCS_CONFIG_FILE
+cp deploy/production.env.example deploy/production.env   # 填 AWCS_IMAGE / AWCS_DATA_DIR / AWCS_CONFIG_FILE
 cp deploy/receiver.example.json /srv/awcs/config.json    # 换掉两个 REPLACE_ 值
 printf '%s' 'your-admin-password' | python -m aw_cloud_sync.http_api hash-password   # 填 admin_password_hash
+docker compose --env-file deploy/production.env pull
 docker compose --env-file deploy/production.env up -d
 ```
 

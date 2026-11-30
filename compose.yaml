@@ -7,7 +7,7 @@
 #   AWCS_DATA_DIR       host directory for ledger.sqlite + projection.duckdb
 #   AWCS_CONFIG_FILE    host path of the receiver configuration JSON
 # Optional:
-#   AWCS_IMAGE              image tag/digest (default: the published GHCR image)
+#   AWCS_IMAGE              image tag/digest published by CI (required)
 #   AWCS_PUBLISH_ADDR/PORT  ingress (devices POST here), default 127.0.0.1:8443
 #   AWCS_UI_PUBLISH_ADDR/PORT  web UI/API, default 127.0.0.1:5602
 #   AWCS_BATCH, AWCS_SYNC_INTERVAL
@@ -25,7 +25,8 @@ services:
 
   receiver:
     # Built and published by .github/workflows/publish-image.yml; compose only pulls it.
-    image: ${AWCS_IMAGE:-ghcr.io/rebron1900/aw-cloud-sync:latest}
+    # Pin AWCS_IMAGE to a release tag, :sha-<commit> or a digest — no floating tags.
+    image: ${AWCS_IMAGE:?set AWCS_IMAGE to ghcr.io/rebron1900/aw-cloud-sync:sha-<commit>}
     depends_on:
       init-perms:
         condition: service_completed_successfully
