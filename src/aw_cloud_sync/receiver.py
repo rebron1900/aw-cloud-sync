@@ -28,15 +28,20 @@ def unique_object(pairs):
 
 
 class DeviceAuth:
-    """Device API keys, keyed by the SHA-256 of the bearer token.
+    """API keys: a token authorizes uploads; the device header namespaces data.
 
-    Keys come from two places: the configuration's ``devices`` map (fixed by the
-    operator) and ``devices_path`` (issued at runtime with ``device add``). The
-    file is loaded whether or not ``auto_enroll`` is on, so turning auto_enroll
-    off keeps every issued key working.
+    A key is a standalone secret. It may be *bound* to one device id (then the
+    ``X-AW-Device`` header must match) or free (any device id may use it). The
+    device id itself is not a credential: it only decides which bucket namespace
+    the events land in.
 
-    ``auto_enroll`` is deprecated: it accepts any 32+ character token from an
-    unknown device. Never enable it on a public listener.
+    Keys come from the configuration's ``devices`` map (operator-fixed, bound to
+    that device) and from ``devices_path`` (issued at runtime). The file is
+    loaded whether or not ``auto_enroll`` is on, so turning auto_enroll off
+    keeps every issued key working.
+
+    ``auto_enroll`` is deprecated: it accepts any 32+ character token and binds
+    it to whatever device id it names. Never enable it on a public listener.
     """
 
     def __init__(self, devices: dict[str, str], *, auto_enroll: bool = False,
@@ -44,109 +49,137 @@ class DeviceAuth:
         self.auto_enroll = bool(auto_enroll)
         self.devices_path = Path(devices_path) if devices_path else None
         self._lock = threading.RLock()
-        self.devices: dict[str, bytes] = {}
-        self._fixed: set[str] = set()
-        self._created: dict[str, str] = {}
+        #: label -> {"digest": bytes, "device": str | None, "created": str | None,
+        #:           "fixed": bool}
+        self._entries: dict[str, dict] = {}
         for device, digest in (devices or {}).items():
-            self.devices[device] = self._parse_digest(device, digest)
-            self._fixed.add(device)
+            self._entries[device] = {
+                "digest": self._parse_digest(device, digest),
+                "device": device, "created": None, "fixed": True}
         self._load_file()
-        if not self.devices and not self.auto_enroll and not allow_empty:
-            raise ValueError('at least one device credential is required')
+        if not self._entries and not self.auto_enroll and not allow_empty:
+            raise ValueError("at least one API key is required")
 
     @staticmethod
-    def _parse_digest(device, digest):
-        identifier(device, 'device')
+    def _parse_digest(label, digest):
+        identifier(label, "key label")
         if not isinstance(digest, str) or len(digest) != 64:
-            raise ValueError('invalid token digest')
+            raise ValueError("invalid token digest")
         try:
             return bytes.fromhex(digest)
         except ValueError:
-            raise ValueError('invalid token digest') from None
+            raise ValueError("invalid token digest") from None
 
     def _load_file(self):
         if self.devices_path is None:
             return
         try:
-            raw = self.devices_path.read_text(encoding='utf-8')
+            raw = self.devices_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return
         except OSError as exc:
-            raise ValueError(f'cannot read devices file: {exc.strerror}') from None
+            raise ValueError(f"cannot read keys file: {exc.strerror}") from None
         try:
             value = json.loads(raw)
         except ValueError:
-            raise ValueError('devices file is not valid JSON') from None
+            raise ValueError("keys file is not valid JSON") from None
         if not isinstance(value, dict):
-            raise ValueError('devices file must be an object')
-        for device, entry in value.items():
-            if device in self.devices:
+            raise ValueError("keys file must be an object")
+        for label, entry in value.items():
+            if label in self._entries:
                 continue
-            if isinstance(entry, str):          # older flat format
-                digest, created = entry, None
+            if isinstance(entry, str):              # very old flat format
+                digest, created, bound = entry, None, label
             elif isinstance(entry, dict):
-                digest, created = entry.get('sha256'), entry.get('created')
+                digest = entry.get("sha256")
+                created = entry.get("created")
+                bound = entry.get("device", label)
             else:
-                raise ValueError('devices file entry is not a digest')
-            self.devices[device] = self._parse_digest(device, digest)
-            if created:
-                self._created[device] = str(created)
+                raise ValueError("keys file entry is not a digest")
+            self._entries[label] = {
+                "digest": self._parse_digest(label, digest),
+                "device": bound, "created": str(created) if created else None,
+                "fixed": False}
 
-    def issue(self, device: str) -> str:
-        """Create a key for ``device`` and return the token exactly once."""
-        identifier(device, 'device')
-        if device in self._fixed:
-            raise ValueError('device is fixed by the configuration file')
+    def issue(self, label: str, device: str | None = None) -> str:
+        """Create a key and return its token exactly once.
+
+        ``device`` binds the key to one device id; without it the key is free.
+        """
+        identifier(label, "key label")
+        if label in self._entries and self._entries[label]["fixed"]:
+            raise ValueError("this label is fixed by the configuration file")
+        if label in self._entries:
+            raise ValueError("label already exists")
+        if device is not None:
+            identifier(device, "device")
         if self.devices_path is None:
-            raise ValueError('devices_path is not configured, so a key cannot be stored')
+            raise ValueError("devices_path is not configured, so a key cannot be stored")
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self.devices[device] = hashlib.sha256(token.encode()).digest()
-            self._created[device] = datetime.now(timezone.utc).strftime(
-                '%Y-%m-%dT%H:%M:%SZ')
+            self._entries[label] = {
+                "digest": hashlib.sha256(token.encode()).digest(),
+                "device": device,
+                "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "fixed": False}
             self._persist_locked()
         return token
 
-    def revoke(self, device: str) -> bool:
-        identifier(device, 'device')
-        if device in self._fixed:
-            raise ValueError('device is fixed by the configuration file')
+    def revoke(self, label: str) -> bool:
+        identifier(label, "key label")
+        entry = self._entries.get(label)
+        if entry is not None and entry["fixed"]:
+            raise ValueError("this key is fixed by the configuration file")
         with self._lock:
-            if device not in self.devices:
+            if label not in self._entries:
                 return False
-            del self.devices[device]
-            self._created.pop(device, None)
+            del self._entries[label]
             self._persist_locked()
             return True
 
+    @property
+    def devices(self) -> dict[str, str]:
+        """device id -> digest hex, for callers that still read the old shape."""
+        with self._lock:
+            return {entry["device"]: entry["digest"].hex()
+                    for entry in self._entries.values()
+                    if entry["device"] is not None}
+
     def listing(self) -> list[dict]:
         with self._lock:
-            return [{'device': device,
-                     'source': 'config' if device in self._fixed else 'issued',
-                     'created': self._created.get(device)}
-                    for device in sorted(self.devices)]
+            return [{"label": label,
+                     "device": entry["device"],
+                     "source": "config" if entry["fixed"] else "issued",
+                     "created": entry["created"]}
+                    for label, entry in sorted(self._entries.items())]
 
     def authenticate(self, device, authorization):
         # RFC 7235: the auth-scheme is case-insensitive, and exactly one SP
-        # separates it from the token. Splitting instead of slicing a fixed
-        # prefix keeps "Bearer", "Bearer  x", "Bearer x " and "Bearerx"
-        # rejected while "bearer"/"BEARER" are accepted (QA-04).
+        # separates it from the token.
         parts = authorization.split(" ")
         token = parts[1] if len(parts) == 2 and parts[0].lower() == "bearer" else ""
+        if len(token) < 32:
+            return False
         actual = hashlib.sha256(token.encode()).digest()
         with self._lock:
-            expected = self.devices.get(device)
-            if expected is not None:
-                return bool(hmac.compare_digest(actual, expected) and len(token) >= 32)
-            if not self.auto_enroll or len(token) < 32:
+            for entry in self._entries.values():
+                if not hmac.compare_digest(actual, entry["digest"]):
+                    continue
+                bound = entry["device"]
+                return bound is None or bound == device
+            if not self.auto_enroll:
+                return False
+            if device in self._entries:
+                # The id already owns a different key: never replace it.
                 return False
             try:
-                identifier(device, 'device')
+                identifier(device, "device")
             except ValueError:
                 return False
-            self.devices[device] = actual
-            self._created[device] = datetime.now(timezone.utc).strftime(
-                '%Y-%m-%dT%H:%M:%SZ')
+            self._entries[device] = {
+                "digest": actual, "device": device,
+                "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "fixed": False}
             self._persist_locked()
             return True
 
@@ -156,22 +189,21 @@ class DeviceAuth:
         try:
             self.devices_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {}
-            for device, digest in self.devices.items():
-                if device in self._fixed:
+            for label, entry in self._entries.items():
+                if entry["fixed"]:
                     continue
-                entry = {'sha256': digest.hex()}
-                if device in self._created:
-                    entry['created'] = self._created[device]
-                payload[device] = entry
-            temporary = self.devices_path.with_name(self.devices_path.name + '.tmp')
-            with open(temporary, 'w', encoding='utf-8') as handle:
-                json.dump(payload, handle, sort_keys=True, separators=(',', ':'))
+                item = {"sha256": entry["digest"].hex(), "device": entry["device"]}
+                if entry["created"]:
+                    item["created"] = entry["created"]
+                payload[label] = item
+            temporary = self.devices_path.with_name(self.devices_path.name + ".tmp")
+            with open(temporary, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, sort_keys=True, separators=(",", ":"))
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(temporary, 0o600)
             os.replace(temporary, self.devices_path)
         except OSError:
-            # The key still works in memory; the file is retried next change.
             pass
 
 

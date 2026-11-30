@@ -18,7 +18,7 @@ from .service import ConfigError, cmd_backup, cmd_checkpoint, load_config
 from .service import main as service_main
 
 #: Commands implemented here rather than in ``service``.
-OPERATIONS = ("backup", "checkpoint", "device")
+OPERATIONS = ("backup", "checkpoint", "key", "device")
 
 DESCRIPTION = (
     "ActivityWatch cloud projection: durable ingress, rebuildable AW projection "
@@ -46,15 +46,20 @@ def build_parser() -> argparse.ArgumentParser:
                         help="target directory (default: <data_dir>/backup-<UTC timestamp>)")
     backup.add_argument("--config", default=argparse.SUPPRESS,
                         help="path to the JSON configuration")
-    device = sub.add_parser("device", help="manage device API keys (issue / list / revoke)")
-    device.add_argument("--config", default=argparse.SUPPRESS,
-                        help="path to the JSON configuration")
-    device_sub = device.add_subparsers(dest="device_command", required=True)
-    device_sub.add_parser("list", help="list devices and where each key came from")
-    device_add = device_sub.add_parser("add", help="issue a new key and print it once")
-    device_add.add_argument("device_id")
-    device_revoke = device_sub.add_parser("revoke", help="delete an issued key")
-    device_revoke.add_argument("device_id")
+    for name, text in (
+            ("key", "manage API keys (issue / list / revoke)"),
+            ("device", "alias of 'key' (a device label) for older installs")):
+        group = sub.add_parser(name, help=text)
+        group.add_argument("--config", default=argparse.SUPPRESS,
+                           help="path to the JSON configuration")
+        group_sub = group.add_subparsers(dest="key_command", required=True)
+        group_sub.add_parser("list", help="list keys, their device binding and origin")
+        add = group_sub.add_parser("add", help="issue a key and print it once")
+        add.add_argument("label")
+        add.add_argument("--device", default=None,
+                         help="bind the key to one device id (default: free key)")
+        revoke = group_sub.add_parser("revoke", help="delete an issued key")
+        revoke.add_argument("label")
     checkpoint = sub.add_parser("checkpoint", help="fold the write-ahead log into the main file")
     checkpoint.add_argument("--mode", default="TRUNCATE", choices=CHECKPOINT_MODES,
                             help="checkpoint mode (default TRUNCATE: leaves an empty -wal)")
@@ -73,11 +78,12 @@ def _is_operation(argv: list[str]) -> bool:
     return any(token in OPERATIONS for token in argv)
 
 
-def cmd_device(cfg, args) -> int:
-    """Issue, list and revoke device API keys.
+def cmd_key(cfg, args) -> int:
+    """Issue, list and revoke API keys.
 
-    The token is printed once at issue time; only its SHA-256 is stored, so a
-    lost key is revoked and re-issued rather than recovered.
+    A key is a token, not a device id: `key add laptop` issues a free key, and
+    `key add laptop --device laptop` binds it to that device id. The token is
+    printed once; only its SHA-256 is stored.
     """
     from .receiver import DeviceAuth
 
@@ -85,28 +91,30 @@ def cmd_device(cfg, args) -> int:
         auth = DeviceAuth(cfg.devices, auto_enroll=False,
                           devices_path=cfg.devices_path, allow_empty=True)
     except ValueError as exc:
-        print(f"cannot load devices: {exc}", file=sys.stderr)
+        print(f"cannot load keys: {exc}", file=sys.stderr)
         return 2
-    if args.device_command == "list":
+    if args.key_command == "list":
         rows = auth.listing()
         if not rows:
-            print("no devices; add one with: aw-cloud-sync device add <device-id>")
+            print("no keys; add one with: aw-cloud-sync key add <label>")
             return 0
         for row in rows:
-            print(f"{row['device']}\t{row['source']}\t{row['created'] or '-'}")
+            bound = row["device"] or "-"
+            print(f"{row['label']}\t{row['source']}\t{bound}\t{row['created'] or '-'}")
         return 0
-    if args.device_command == "add":
+    if args.key_command == "add":
         try:
-            token = auth.issue(args.device_id)
+            token = auth.issue(args.label, args.device)
         except ValueError as exc:
             print(f"cannot issue: {exc}", file=sys.stderr)
             return 2
-        print(f"device: {args.device_id}")
+        print(f"key:    {args.label}")
+        print(f"device: {args.device or '(free: any device id)'}")
         print(f"token:  {token}")
         print("Store it now: only its hash is kept, so it cannot be shown again.")
         return 0
     try:
-        removed = auth.revoke(args.device_id)
+        removed = auth.revoke(args.label)
     except ValueError as exc:
         print(f"cannot revoke: {exc}", file=sys.stderr)
         return 2
@@ -133,8 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "backup":
         return cmd_backup(cfg, args.out)
-    if args.command == "device":
-        return cmd_device(cfg, args)
+    if args.command in ("key", "device"):
+        return cmd_key(cfg, args)
     return cmd_checkpoint(cfg, args.mode)
 
 

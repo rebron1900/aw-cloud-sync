@@ -96,20 +96,22 @@ TLS、反向代理、数据目录、镜像 tag 都见 `deploy/README.md`。只�
 printf '%s' "$TOKEN" | python -m aw_cloud_sync.cli digest-token
 ```
 
-## 设备 API key
+## API key
 
-每个设备一个 key，服务端只存它的 SHA-256；上传时用 `Authorization: Bearer <key>` 和
-`X-AW-Device: <设备ID>`，不匹配就是 401。签发、查看、吊销都在服务器上：
+上传用的是一个独立的 token，不是设备 ID：
 
 ```bash
-python -m aw_cloud_sync.cli device add laptop      # 打印一次 token，只存哈希
-python -m aw_cloud_sync.cli device list            # device / source / created
-python -m aw_cloud_sync.cli device revoke laptop   # 立即失效
+python -m aw_cloud_sync.cli key add laptop               # 自由 key：任何设备 ID 都能用
+python -m aw_cloud_sync.cli key add laptop --device my-pc # 绑定 key：只接受这个设备 ID
+python -m aw_cloud_sync.cli key list                     # label / source / 绑定 / 签发时间
+python -m aw_cloud_sync.cli key revoke laptop            # 立即失效
 ```
 
-- `source=config` 的 key 来自配置文件，命令不能吊销，改配置后重启；
-- `source=issued` 的 key 写在 `devices_path`，重启后仍然有效；
-- `auto_enroll` 已废弃：它接受任何 32 位以上的 token，**不要**在公网监听上打开。
+- 服务端只存 token 的 SHA-256，token 只在签发时打印一次；
+- 设备 ID 不再是凭证，只用来决定事件落在哪个命名空间（桶名和账本里的 device 列）；
+- `source=config` 的 key 来自配置文件的 `devices` 表（设备→摘要，天然绑定），命令不能改；
+- `source=issued` 的 key 写在 `devices_path`，重启后仍有效；
+- `auto_enroll` 已废弃：它接受任何 32 位以上的 token 并绑定到它声称的设备 ID，公网监听不要打开。
 
 ## 接入设备
 
