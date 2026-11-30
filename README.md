@@ -64,7 +64,7 @@ pip install -e ".[dev]"
 
 ```bash
 cp deploy/production.env.example deploy/production.env   # 按注释填写
-docker compose --env-file deploy/production.env up -d
+docker compose --env-file deploy/production.env up -d   # 拉取 CI 构建的镜像
 ```
 
 TLS、反向代理、数据目录、镜像 tag 都见 `deploy/README.md`。只想先跑起来时，可以不用 TLS

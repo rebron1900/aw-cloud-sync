@@ -13,7 +13,7 @@
 cp deploy/production.env.example deploy/production.env   # 填 AWCS_DATA_DIR / AWCS_CONFIG_FILE
 cp deploy/receiver.example.json /srv/awcs/config.json    # 换掉两个 REPLACE_ 值
 printf '%s' 'your-admin-password' | python -m aw_cloud_sync.http_api hash-password   # 填 admin_password_hash
-docker compose --env-file deploy/production.env up -d --build
+docker compose --env-file deploy/production.env up -d
 ```
 
 打开 `http://127.0.0.1:5602/` 用 `admin` 登录；设备往 `http://<这台机器>:8443` 发批次。
@@ -71,7 +71,7 @@ docker compose --env-file deploy/production.env up -d --build
 ## 升级与回滚
 
 ```bash
-docker compose --env-file deploy/production.env pull   # 或 --build
+docker compose --env-file deploy/production.env pull   # 拉到新的 AWCS_IMAGE
 docker compose --env-file deploy/production.env up -d
 ```
 
