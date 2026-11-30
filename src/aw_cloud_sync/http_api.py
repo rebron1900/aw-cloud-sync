@@ -2965,6 +2965,17 @@ TOP_LEVEL = {"listen", "store", "admin_password_hash", "admin_username", "reader
              "sessions_path", "ledger_path", "webui_dist",
              "categories_path"}
 
+#: Where the image puts the built aw-webui; ``api.webui_dist`` overrides it.
+DEFAULT_WEBUI = "/app/webui-dist"
+
+
+def default_webui() -> str | None:
+    """The bundled aw-webui ``dist``, or ``None`` when this tree has none."""
+    candidate = os.environ.get("AWCS_WEBUI_DIST") or DEFAULT_WEBUI
+    index = os.path.join(candidate, "index.html")
+    return candidate if os.path.isfile(index) else None
+
+
 DEFAULT_CONFIG = "/etc/aw-cloud-sync/http-api.json"
 
 

@@ -16,7 +16,8 @@
     "admin_password_hash": "REPLACE_WITH_OUTPUT_OF_hash-password",
     "max_events": 50000,
     "session_ttl": 2592000,
-    "readers": {}
+    "readers": {},
+    "webui_dist": "/app/webui-dist"
   },
   "devices_path": "/var/lib/aw-cloud-sync/devices.json"
 }

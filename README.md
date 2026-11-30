@@ -85,7 +85,7 @@ TLS、反向代理、数据目录、镜像 tag 都见 `deploy/README.md`。只�
 | `api.listen` | 网页/API 端口，默认 `127.0.0.1:5602` |
 | `api.admin_password_hash` | 管理员密码哈希，用上面的 `hash-password` 生成 |
 | `api.store` / `api.ledger` | 投影 DuckDB / 账本 SQLite 的路径 |
-| `api.webui_dist` | 原版 aw-webui 的 `dist` 目录；不填则只提供 API |
+| `api.webui_dist` | 原版 aw-webui 的 `dist`；镜像里已内置（`/app/webui-dist`），不填则用内置的 |
 | `api.readers` | 只读令牌：`{"webui": {"token_sha256": "…"}}` |
 | `api.session_ttl` | 网页登录有效期（秒），默认 30 天 |
 

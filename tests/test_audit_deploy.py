@@ -33,6 +33,8 @@ class DeployAssetTests(unittest.TestCase):
 
     def test_dockerfile_copy_sources_exist(self):
         for source in re.findall(r"^COPY\s+(\S+)", self.dockerfile, re.MULTILINE):
+            if source.startswith("--from="):
+                continue
             with self.subTest(source=source):
                 self.assertTrue((ROOT / source).exists(), f"Dockerfile COPY {source} 不存在")
 

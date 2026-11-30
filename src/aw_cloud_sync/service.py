@@ -805,7 +805,7 @@ def _r5_api_server(cfg: Config, store):
     """
     from .http_api import (AdminAuth, ReadApi, ReaderAuth, _SETTINGS_KEYS,
                            default_lockout_path, default_sessions_path,
-                           make_server as make_read_server)
+                           default_webui, make_server as make_read_server)
 
     api = cfg.api
     settings = None
@@ -846,7 +846,7 @@ def _r5_api_server(cfg: Config, store):
         ssl_context=context, export_rate=int(api.get("export_rate", 4)),
         # The built aw-webui, so this port is both the API and the page the
         # browser opens; without it the port only answers JSON.
-        static_root=api.get("webui_dist"))
+        static_root=api.get("webui_dist") or default_webui())
     server.store = store
     return server
 
