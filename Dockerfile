@@ -2,7 +2,7 @@
 # The frontend is the unmodified aw-webui, built from a pinned commit. Keeping
 # the build here means `docker build` produces an image whose UI works with no
 # extra volume; `api.webui_dist` can still point somewhere else.
-FROM node:20-bookworm-slim AS webui
+FROM node:22-bookworm-slim AS webui
 ARG AW_WEBUI_COMMIT=db9da79
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
