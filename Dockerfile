@@ -12,7 +12,6 @@ RUN groupadd --gid 10002 awcs \
 
 WORKDIR /app
 COPY src /app/src
-COPY webui-v1 /app/webui-v1
 COPY deploy/healthcheck.py /app/healthcheck.py
 
 # The data directory is a host bind mount in compose; ownership is fixed by

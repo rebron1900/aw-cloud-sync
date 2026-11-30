@@ -1890,7 +1890,7 @@ def make_server(address: tuple[str, int], api: ReadApi, admin: AdminAuth,
                 readers: ReaderAuth | None = None, *, read_concurrency: int = READ_CONCURRENCY,
                 secure_cookies: bool = False, ssl_context: ssl.SSLContext | None = None,
                 export_rate: int = RATE_MAX, static_root: str | None = None,
-                ui_v1_root: str | None = None, clock=time.time):
+                clock=time.time):
     """Build the read API server. ``serve_forever`` is the caller's business.
 
     ``static_root`` is the built aw-webui ``dist``; when given, a GET or HEAD
@@ -1898,11 +1898,6 @@ def make_server(address: tuple[str, int], api: ReadApi, admin: AdminAuth,
     the page the browser opens (the embedded AW server did the same). Paths
     are resolved under the real root and never escape it.
 
-    ``ui_v1_root`` is this project's own interface. When it holds an
-    ``index.html`` it owns exactly two path spaces -- ``/`` and
-    ``/assets/v1/<name>`` -- so the aw-webui pages on every other path keep
-    working. A root without ``index.html`` is ignored rather than served as a
-    half-built UI.
     """
     if type(read_concurrency) is not int or read_concurrency < 1:
         raise ValueError("read_concurrency must be a positive integer")
@@ -1912,14 +1907,6 @@ def make_server(address: tuple[str, int], api: ReadApi, admin: AdminAuth,
     root = os.path.realpath(static_root) if static_root else None
     if root is not None and not os.path.isdir(root):
         raise ValueError(f"static_root is not a directory: {static_root}")
-    ui_root = None
-    if ui_v1_root:
-        candidate_ui = os.path.realpath(ui_v1_root)
-        if os.path.isfile(os.path.join(candidate_ui, "index.html")):
-            ui_root = candidate_ui
-        else:
-            LOG.warning("ui_v1_root has no index.html, serving aw-webui only: %s",
-                        ui_v1_root)
     slots = threading.BoundedSemaphore(read_concurrency)
     exports = threading.BoundedSemaphore(EXPORT_SLOTS)
     #: One destructive write at a time: a second reset is refused, not queued.
@@ -2401,16 +2388,10 @@ def make_server(address: tuple[str, int], api: ReadApi, admin: AdminAuth,
             context["path"] = raw_path or "/"
             if "%" in raw_path or "\\" in raw_path or "\x00" in raw_path:
                 raise Refused(403, "path not allowed")
-            # Two roots, chosen before resolution: the v1 UI owns exactly ``/``
-            # and ``/assets/v1/``; every other path keeps its aw-webui meaning.
+            # One root: the built aw-webui. ``/`` is its index.html; a path
+            # without an extension falls back to the SPA shell.
             base = root
-            if ui_root is not None and raw_path in ("", "/"):
-                base, relative = ui_root, "index.html"
-            elif ui_root is not None and raw_path.startswith("/assets/v1/"):
-                base, relative = ui_root, raw_path[len("/assets/v1/"):]
-                if not relative or "/" in relative or relative in (".", ".."):
-                    raise Refused(403, "path not allowed")
-            elif raw_path in ("", "/"):
+            if raw_path in ("", "/"):
                 relative = "index.html"
             else:
                 relative = raw_path[1:]
@@ -2981,15 +2962,8 @@ def make_server(address: tuple[str, int], api: ReadApi, admin: AdminAuth,
 TOP_LEVEL = {"listen", "store", "admin_password_hash", "admin_username", "readers",
              "settings_path", "session_ttl", "read_concurrency", "secure_cookies",
              "tls", "hostname", "max_events", "export_rate", "lockout_path",
-             "sessions_path", "ledger_path", "webui_dist", "webui_v1",
+             "sessions_path", "ledger_path", "webui_dist",
              "categories_path"}
-
-
-#: This project's own UI: ``<repo>/webui-v1``, found from the package location
-#: so a copied deployment keeps working without extra configuration.
-def default_ui_v1() -> str:
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.realpath(os.path.join(here, "..", "..", "webui-v1"))
 
 DEFAULT_CONFIG = "/etc/aw-cloud-sync/http-api.json"
 
@@ -3081,8 +3055,6 @@ class ApiConfig:
     ledger_path: str | None = None
     #: Built aw-webui ``dist``; when set the same port also serves the pages.
     webui_dist: str | None = None
-    #: This project's UI directory; ``/`` and ``/assets/v1/`` only.
-    webui_v1: str | None = None
     #: Optional ``{"kinds": {...}, "apps": {...}}`` mapping for ``/api/1``.
     categories_path: str | None = None
 
@@ -3166,7 +3138,7 @@ def build_server(cfg: ApiConfig):
                          static_root=cfg.webui_dist,
                          # ``/`` belongs to aw-webui unless a v1 UI is configured
                          # explicitly; the v1 mount stays available for a skin.
-                         ui_v1_root=cfg.webui_v1)
+)
     server.store = store
     return server
 

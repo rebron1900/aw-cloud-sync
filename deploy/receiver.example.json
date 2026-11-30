@@ -17,5 +17,6 @@
     "max_events": 50000,
     "session_ttl": 2592000,
     "readers": {}
-  }
+  },
+  "devices_path": "/var/lib/aw-cloud-sync/devices.json"
 }

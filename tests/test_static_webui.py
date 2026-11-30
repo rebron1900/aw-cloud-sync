@@ -376,7 +376,7 @@ class DefaultRootTests(unittest.TestCase):
         self.addCleanup(stop)
         return server
 
-    def test_without_webui_v1_the_root_is_aw_webui(self):
+    def test_the_root_is_aw_webui(self):
         server = self.serve()
         connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1],
                                                 timeout=10)
@@ -396,27 +396,6 @@ class DefaultRootTests(unittest.TestCase):
         self.assertEqual(page.status, 200)
         self.assertIn(b"aw-legacy", body)
         self.assertNotIn(b"ui-v1", body)
-
-    def test_a_configured_webui_v1_still_owns_the_root(self):
-        server = self.serve(webui_v1=self.ui)
-        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1],
-                                                timeout=10)
-        try:
-            connection.request("POST", "/login",
-                               body=urlencode({"username": "admin",
-                                               "password": PASSWORD}).encode(),
-                               headers=FORM)
-            reply = connection.getresponse()
-            reply.read()
-            cookie = reply.getheader("Set-Cookie").split(";")[0]
-            connection.request("GET", "/", headers={"Cookie": cookie})
-            page = connection.getresponse()
-            body = page.read()
-        finally:
-            connection.close()
-        self.assertEqual(page.status, 200)
-        self.assertIn(b"ui-v1", body)
-        self.assertNotIn(b"aw-legacy", body)
 
 
 if __name__ == "__main__":

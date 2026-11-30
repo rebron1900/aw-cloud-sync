@@ -1,12 +1,14 @@
 """Authenticated durable ingress. Deploy behind TLS; never expose AW publicly."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import threading
 
@@ -26,25 +28,30 @@ def unique_object(pairs):
 
 
 class DeviceAuth:
-    """Configuration and auto-enrolled devices, keyed by SHA-256 token digest.
+    """Device API keys, keyed by the SHA-256 of the bearer token.
 
-    ``auto_enroll`` is opt-in and trusts the ingress network: the first request
-    from an unknown device with a token of at least 32 characters registers that
-    device's digest. Enrolled devices are persisted to ``devices_path`` (0600)
-    so a restart does not forget them. Never enable it on a public listener.
+    Keys come from two places: the configuration's ``devices`` map (fixed by the
+    operator) and ``devices_path`` (issued at runtime with ``device add``). The
+    file is loaded whether or not ``auto_enroll`` is on, so turning auto_enroll
+    off keeps every issued key working.
+
+    ``auto_enroll`` is deprecated: it accepts any 32+ character token from an
+    unknown device. Never enable it on a public listener.
     """
 
     def __init__(self, devices: dict[str, str], *, auto_enroll: bool = False,
-                 devices_path: str | Path | None = None):
+                 devices_path: str | Path | None = None, allow_empty: bool = False):
         self.auto_enroll = bool(auto_enroll)
         self.devices_path = Path(devices_path) if devices_path else None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.devices: dict[str, bytes] = {}
+        self._fixed: set[str] = set()
+        self._created: dict[str, str] = {}
         for device, digest in (devices or {}).items():
             self.devices[device] = self._parse_digest(device, digest)
-        if self.auto_enroll and self.devices_path is not None:
-            self._load_enrolled()
-        if not self.devices and not self.auto_enroll:
+            self._fixed.add(device)
+        self._load_file()
+        if not self.devices and not self.auto_enroll and not allow_empty:
             raise ValueError('at least one device credential is required')
 
     @staticmethod
@@ -57,23 +64,67 @@ class DeviceAuth:
         except ValueError:
             raise ValueError('invalid token digest') from None
 
-    def _load_enrolled(self):
+    def _load_file(self):
+        if self.devices_path is None:
+            return
         try:
             raw = self.devices_path.read_text(encoding='utf-8')
         except FileNotFoundError:
             return
         except OSError as exc:
-            raise ValueError(f'cannot read enrolled devices: {exc.strerror}') from None
+            raise ValueError(f'cannot read devices file: {exc.strerror}') from None
         try:
             value = json.loads(raw)
         except ValueError:
-            raise ValueError('enrolled devices file is not valid JSON') from None
+            raise ValueError('devices file is not valid JSON') from None
         if not isinstance(value, dict):
-            raise ValueError('enrolled devices file must be an object')
-        for device, digest in value.items():
+            raise ValueError('devices file must be an object')
+        for device, entry in value.items():
             if device in self.devices:
                 continue
+            if isinstance(entry, str):          # older flat format
+                digest, created = entry, None
+            elif isinstance(entry, dict):
+                digest, created = entry.get('sha256'), entry.get('created')
+            else:
+                raise ValueError('devices file entry is not a digest')
             self.devices[device] = self._parse_digest(device, digest)
+            if created:
+                self._created[device] = str(created)
+
+    def issue(self, device: str) -> str:
+        """Create a key for ``device`` and return the token exactly once."""
+        identifier(device, 'device')
+        if device in self._fixed:
+            raise ValueError('device is fixed by the configuration file')
+        if self.devices_path is None:
+            raise ValueError('devices_path is not configured, so a key cannot be stored')
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self.devices[device] = hashlib.sha256(token.encode()).digest()
+            self._created[device] = datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ')
+            self._persist_locked()
+        return token
+
+    def revoke(self, device: str) -> bool:
+        identifier(device, 'device')
+        if device in self._fixed:
+            raise ValueError('device is fixed by the configuration file')
+        with self._lock:
+            if device not in self.devices:
+                return False
+            del self.devices[device]
+            self._created.pop(device, None)
+            self._persist_locked()
+            return True
+
+    def listing(self) -> list[dict]:
+        with self._lock:
+            return [{'device': device,
+                     'source': 'config' if device in self._fixed else 'issued',
+                     'created': self._created.get(device)}
+                    for device in sorted(self.devices)]
 
     def authenticate(self, device, authorization):
         # RFC 7235: the auth-scheme is case-insensitive, and exactly one SP
@@ -94,6 +145,8 @@ class DeviceAuth:
             except ValueError:
                 return False
             self.devices[device] = actual
+            self._created[device] = datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ')
             self._persist_locked()
             return True
 
@@ -102,7 +155,14 @@ class DeviceAuth:
             return
         try:
             self.devices_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {device: digest.hex() for device, digest in self.devices.items()}
+            payload = {}
+            for device, digest in self.devices.items():
+                if device in self._fixed:
+                    continue
+                entry = {'sha256': digest.hex()}
+                if device in self._created:
+                    entry['created'] = self._created[device]
+                payload[device] = entry
             temporary = self.devices_path.with_name(self.devices_path.name + '.tmp')
             with open(temporary, 'w', encoding='utf-8') as handle:
                 json.dump(payload, handle, sort_keys=True, separators=(',', ':'))
@@ -111,8 +171,7 @@ class DeviceAuth:
             os.chmod(temporary, 0o600)
             os.replace(temporary, self.devices_path)
         except OSError:
-            # Enrollment still succeeds in memory; if the file could not be
-            # written, the next request re-enrolls the same digest.
+            # The key still works in memory; the file is retried next change.
             pass
 
 

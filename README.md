@@ -80,12 +80,12 @@ TLS、反向代理、数据目录、镜像 tag 都见 `deploy/README.md`。只�
 | `listen` | 接收入口，默认 `127.0.0.1:8443`；对手机开放时改成 `0.0.0.0:8443`（建议配 TLS） |
 | `allow_plaintext` | 允许非 TLS 的连接（本机/内网先用它起步） |
 | `data_dir` | 数据目录；账本与投影默认放在这里 |
-| `devices` | `{设备ID: token 的 sha256}`；`auto_enroll: true` 时新设备自动写入 |
+| `devices` | 固定设备表 `{设备ID: token 的 sha256}`，适合少量设备；批量/吊销用 `device` 命令 |
+| `devices_path` | 运行时签发的 key 存放位置（默认 `<data_dir>/devices.json`，0600） |
 | `api.listen` | 网页/API 端口，默认 `127.0.0.1:5602` |
 | `api.admin_password_hash` | 管理员密码哈希，用上面的 `hash-password` 生成 |
 | `api.store` / `api.ledger` | 投影 DuckDB / 账本 SQLite 的路径 |
 | `api.webui_dist` | 原版 aw-webui 的 `dist` 目录；不填则只提供 API |
-| `api.webui_v1` | 想省掉前端构建时，指向仓库自带的 `webui-v1/` |
 | `api.readers` | 只读令牌：`{"webui": {"token_sha256": "…"}}` |
 | `api.session_ttl` | 网页登录有效期（秒），默认 30 天 |
 
@@ -95,6 +95,21 @@ TLS、反向代理、数据目录、镜像 tag 都见 `deploy/README.md`。只�
 ```bash
 printf '%s' "$TOKEN" | python -m aw_cloud_sync.cli digest-token
 ```
+
+## 设备 API key
+
+每个设备一个 key，服务端只存它的 SHA-256；上传时用 `Authorization: Bearer <key>` 和
+`X-AW-Device: <设备ID>`，不匹配就是 401。签发、查看、吊销都在服务器上：
+
+```bash
+python -m aw_cloud_sync.cli device add laptop      # 打印一次 token，只存哈希
+python -m aw_cloud_sync.cli device list            # device / source / created
+python -m aw_cloud_sync.cli device revoke laptop   # 立即失效
+```
+
+- `source=config` 的 key 来自配置文件，命令不能吊销，改配置后重启；
+- `source=issued` 的 key 写在 `devices_path`，重启后仍然有效；
+- `auto_enroll` 已废弃：它接受任何 32 位以上的 token，**不要**在公网监听上打开。
 
 ## 接入设备
 
@@ -154,7 +169,6 @@ src/aw_cloud_sync/
 ├── auth.py          # 管理员密码 / 会话 / CSRF
 └── cli.py           # 命令行入口（serve-r5 / backup / checkpoint）
 deploy/              # Docker 构建、健康检查、env 模板
-webui-v1/            # 免构建的轻量界面（可选）
 tests/               # 服务端测试（pytest）
 ```
 

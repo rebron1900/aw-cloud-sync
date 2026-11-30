@@ -53,7 +53,7 @@ TLS_KEYS = {"cert", "key", "client_ca"}
 API_KEYS = {"listen", "store", "ledger", "admin_password_hash", "admin_username",
             "readers", "settings_path", "tls", "session_ttl", "read_concurrency",
             "secure_cookies", "hostname", "max_events", "export_rate", "webui_dist",
-            "webui_v1", "categories_path", "feed_keep", "rebuild_cooldown_s",
+            "categories_path", "feed_keep", "rebuild_cooldown_s",
             "rebuild_limit", "sessions_path"}
 
 
@@ -846,10 +846,7 @@ def _r5_api_server(cfg: Config, store):
         ssl_context=context, export_rate=int(api.get("export_rate", 4)),
         # The built aw-webui, so this port is both the API and the page the
         # browser opens; without it the port only answers JSON.
-        static_root=api.get("webui_dist"),
-        # This project's own UI owns ``/`` and ``/assets/v1/``; the aw-webui
-        # paths above stay reachable for the pages that still depend on them.
-        ui_v1_root=api.get("webui_v1"))
+        static_root=api.get("webui_dist"))
     server.store = store
     return server
 
@@ -869,6 +866,9 @@ def serve_r5(cfg: Config, stop: threading.Event | None = None,
     """
     if not cfg.api:
         raise ConfigError("the api section is required for serve-r5")
+    if cfg.auto_enroll:
+        LOG.warning("auto_enroll is on: any 32+ character token is accepted; "
+                    "issue per-device keys instead (aw-cloud-sync device add <id>)")
     try:
         from .duckstore import DuckStore
     except ImportError as exc:  # duckdb is an optional runtime dependency

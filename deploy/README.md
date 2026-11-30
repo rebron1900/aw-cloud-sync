@@ -84,6 +84,6 @@ docker compose --env-file deploy/production.env up -d
 |---|---|
 | 设备 401 | `devices`/`auto_enroll`、设备 ID 与 token 是否配对 |
 | 设备 400 | 批次结构（见 `docs/protocol.md`），常见是 metadata 被改或 revision 倒退 |
-| 网页空白 | `api.webui_dist` 是否指向 aw-webui 的 `dist`；或设置 `api.webui_v1` 用自带界面 |
+| 网页空白 | `api.webui_dist` 是否指向 aw-webui 的 `dist` |
 | `/healthz` 里 `backlog_rows` 一直涨 | 看容器日志里投影报错；必要时停容器后重建投影 |
 | 登录要求重新输入 | 检查 `api.sessions_path` 所在目录是否可写（`read_only: true` 时用数据卷里的路径） |

@@ -49,10 +49,9 @@ class DeviceAuthAutoEnrollTests(unittest.TestCase):
             self.assertTrue(auth.authenticate("android-phone", "Bearer " + TOKEN))
             self.assertTrue(path.exists())
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-            self.assertEqual(
-                json.loads(path.read_text(encoding="utf-8")),
-                {"android-phone": DIGEST},
-            )
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(stored["android-phone"]["sha256"], DIGEST)
+            self.assertIn("created", stored["android-phone"])
             self.assertFalse(auth.authenticate("android-phone", "Bearer " + "x" * 40))
 
             restarted = DeviceAuth({}, auto_enroll=True, devices_path=path)
@@ -154,7 +153,8 @@ class AutoEnrollIngressTests(unittest.TestCase):
                 server.server_close()
                 thread.join()
 
-            self.assertEqual(json.loads(devices.read_text()), {"android-phone": DIGEST})
+            stored = json.loads(devices.read_text())
+            self.assertEqual(stored["android-phone"]["sha256"], DIGEST)
 
             restarted = DeviceAuth({}, auto_enroll=True, devices_path=devices)
             server = make_server(("127.0.0.1", 0), Ledger(root / "ledger-2.sqlite"), restarted)

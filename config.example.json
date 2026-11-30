@@ -17,5 +17,6 @@
     "session_ttl": 2592000,
     "readers": {}
   },
-  "readers": {}
+  "readers": {},
+  "devices_path": "./data/devices.json"
 }
